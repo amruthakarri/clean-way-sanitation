@@ -1,3 +1,4 @@
+
 import express from 'express';
 import cors from 'cors';
 import sqlite3 from 'sqlite3';
@@ -19,14 +20,20 @@ app.use(cors());
 app.use(express.json());
 app.use('/uploads', express.static(join(__dirname, 'uploads')));
 
-// Multer configuration for file uploads
+// Multer configuration
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
         cb(null, join(__dirname, 'uploads'));
     },
     filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        cb(null, file.fieldname + '-' + uniqueSuffix + '.' + file.originalname.split('.').pop());
+        const uniqueSuffix =
+            Date.now() + '-' + Math.round(Math.random() * 1E9);
+
+        cb(
+            null,
+            file.fieldname + '-' + uniqueSuffix + '.' +
+            file.originalname.split('.').pop()
+        );
     }
 });
 
@@ -37,36 +44,68 @@ const db = new sqlite3.Database(join(__dirname, 'civic_reports.db'));
 
 // Initialize database tables
 db.serialize(() => {
+
     // Users table
     db.run(`CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL,
-    password TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('user', 'authority')),
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  )`);
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('user', 'authority')),
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
 
     // Reports table
     db.run(`CREATE TABLE IF NOT EXISTS reports (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('garbage', 'drainage', 'stagnant_water', 'other')),
-    severity TEXT NOT NULL CHECK(severity IN ('low', 'medium', 'high', 'critical')),
-    description TEXT NOT NULL,
-    location TEXT NOT NULL,
-    image_path TEXT,
-    status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted', 'in_progress', 'resolved')),
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-    reporter_id INTEGER,
-    FOREIGN KEY (reporter_id) REFERENCES users (id)
-  )`);
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL CHECK(type IN ('garbage', 'drainage', 'stagnant_water', 'other')),
+        severity TEXT NOT NULL CHECK(severity IN ('low', 'medium', 'high', 'critical')),
+        description TEXT NOT NULL,
+        location TEXT NOT NULL,
+        image_path TEXT,
+        status TEXT NOT NULL DEFAULT 'submitted'
+            CHECK(status IN ('submitted', 'in_progress', 'resolved')),
+        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+        reporter_id INTEGER,
+        FOREIGN KEY (reporter_id) REFERENCES users (id)
+    )`);
 
     // Authorities table
     db.run(`CREATE TABLE IF NOT EXISTS authorities (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL,
-    password TEXT NOT NULL,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-)`);
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+
+    // Add latitude column if it does not exist
+    db.run(
+        `ALTER TABLE reports ADD COLUMN lat REAL`,
+        (err) => {
+            if (err && !err.message.includes('duplicate column name')) {
+                console.error('Error adding lat column:', err);
+            }
+        }
+    );
+
+    // Add longitude column if it does not exist
+    db.run(
+        `ALTER TABLE reports ADD COLUMN lng REAL`,
+        (err) => {
+            if (err && !err.message.includes('duplicate column name')) {
+                console.error('Error adding lng column:', err);
+            }
+        }
+    );
+
+    // NEW: Store authority resolution images separately
+    db.run(
+        `ALTER TABLE reports ADD COLUMN resolved_image_path TEXT`,
+        (err) => {
+            if (err && !err.message.includes('duplicate column name')) {
+                console.error('Error adding resolved_image_path:', err);
+            }
+        }
+    );
 
     // Insert default users if they don't exist
     const defaultUsers = [
@@ -130,17 +169,21 @@ db.serialize(() => {
 
             sampleReports.forEach(report => {
                 db.run(
-                    'INSERT INTO reports (type, severity, description, location, status, reporter_id) VALUES (?, ?, ?, ?, ?, ?)',
-                    [report.type, report.severity, report.description, report.location, report.status, report.reporter_id]
+                    `INSERT INTO reports
+                    (type, severity, description, location, status, reporter_id)
+                    VALUES (?, ?, ?, ?, ?, ?)`,
+                    [
+                        report.type,
+                        report.severity,
+                        report.description,
+                        report.location,
+                        report.status,
+                        report.reporter_id
+                    ]
                 );
             });
         }
     });
-
-    // Update reports table to add lat/lng if not present
-    // (Safe to run on every start)
-    db.run(`ALTER TABLE reports ADD COLUMN lat REAL`, (err) => { });
-    db.run(`ALTER TABLE reports ADD COLUMN lng REAL`, (err) => { });
 });
 
 // Authentication middleware
@@ -149,126 +192,206 @@ const authenticateToken = (req, res, next) => {
     const token = authHeader && authHeader.split(' ')[1];
 
     if (!token) {
-        return res.status(401).json({ error: 'Access token required' });
+        return res.status(401).json({
+            error: 'Access token required'
+        });
     }
 
     jwt.verify(token, JWT_SECRET, (err, user) => {
         if (err) {
-            return res.status(403).json({ error: 'Invalid token' });
+            return res.status(403).json({
+                error: 'Invalid token'
+            });
         }
+
         req.user = user;
         next();
     });
 };
 
-// Routes
-
 // Login
 app.post('/api/login', (req, res) => {
     const { username, password } = req.body;
 
-    db.get('SELECT * FROM users WHERE username = ?', [username], (err, user) => {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
-        }
-
-        if (!user) {
-            return res.status(401).json({ error: 'Invalid credentials' });
-        }
-
-        bcrypt.compare(password, user.password, (err, isMatch) => {
+    db.get(
+        'SELECT * FROM users WHERE username = ?',
+        [username],
+        (err, user) => {
             if (err) {
-                return res.status(500).json({ error: 'Authentication error' });
+                return res.status(500).json({
+                    error: 'Database error'
+                });
             }
 
-            if (!isMatch) {
-                return res.status(401).json({ error: 'Invalid credentials' });
+            if (!user) {
+                return res.status(401).json({
+                    error: 'Invalid credentials'
+                });
             }
 
-            const token = jwt.sign(
-                { id: user.id, username: user.username, role: user.role },
-                JWT_SECRET,
-                { expiresIn: '24h' }
-            );
-
-            res.json({
-                token,
-                user: {
-                    id: user.id,
-                    username: user.username,
-                    role: user.role
+            bcrypt.compare(password, user.password, (err, isMatch) => {
+                if (err) {
+                    return res.status(500).json({
+                        error: 'Authentication error'
+                    });
                 }
+
+                if (!isMatch) {
+                    return res.status(401).json({
+                        error: 'Invalid credentials'
+                    });
+                }
+
+                const token = jwt.sign(
+                    {
+                        id: user.id,
+                        username: user.username,
+                        role: user.role
+                    },
+                    JWT_SECRET,
+                    { expiresIn: '24h' }
+                );
+
+                res.json({
+                    token,
+                    user: {
+                        id: user.id,
+                        username: user.username,
+                        role: user.role
+                    }
+                });
             });
-        });
-    });
+        }
+    );
 });
 
 // Get all reports
 app.get('/api/reports', authenticateToken, (req, res) => {
     const query = `
-    SELECT r.*, u.username as reporter_name 
-    FROM reports r 
-    LEFT JOIN users u ON r.reporter_id = u.id 
-    ORDER BY r.timestamp DESC
-  `;
+        SELECT r.*, u.username as reporter_name
+        FROM reports r
+        LEFT JOIN users u ON r.reporter_id = u.id
+        ORDER BY r.timestamp DESC
+    `;
 
     db.all(query, (err, reports) => {
         if (err) {
-            return res.status(500).json({ error: 'Database error' });
+            return res.status(500).json({
+                error: 'Database error'
+            });
         }
+
         res.json(reports);
     });
 });
 
 // Create new report
-app.post('/api/reports', authenticateToken, upload.single('image'), (req, res) => {
-    const { type, description, location, severity = 'medium', lat, lng } = req.body;
-    const imagePath = req.file ? `/uploads/${req.file.filename}` : null;
+app.post(
+    '/api/reports',
+    authenticateToken,
+    upload.single('image'),
+    (req, res) => {
+        const {
+            type,
+            description,
+            location,
+            severity = 'medium',
+            lat,
+            lng
+        } = req.body;
 
-    const query = `
-    INSERT INTO reports (type, severity, description, location, image_path, reporter_id, lat, lng)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `;
+        const imagePath = req.file
+            ? `/uploads/${req.file.filename}`
+            : null;
 
-    db.run(query, [type, severity, description, location, imagePath, req.user.id, lat || null, lng || null], function (err) {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
-        }
+        const query = `
+            INSERT INTO reports
+            (type, severity, description, location, image_path, reporter_id, lat, lng)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `;
 
-        // Get the created report
-        db.get(
-            'SELECT r.*, u.username as reporter_name FROM reports r LEFT JOIN users u ON r.reporter_id = u.id WHERE r.id = ?',
-            [this.lastID],
-            (err, report) => {
+        db.run(
+            query,
+            [
+                type,
+                severity,
+                description,
+                location,
+                imagePath,
+                req.user.id,
+                lat || null,
+                lng || null
+            ],
+            function (err) {
                 if (err) {
-                    return res.status(500).json({ error: 'Database error' });
+                    console.error('Report submission error:', err);
+
+                    return res.status(500).json({
+                        error: 'Database error'
+                    });
                 }
-                res.status(201).json(report);
+
+                db.get(
+                    `SELECT r.*, u.username as reporter_name
+                     FROM reports r
+                     LEFT JOIN users u ON r.reporter_id = u.id
+                     WHERE r.id = ?`,
+                    [this.lastID],
+                    (err, report) => {
+                        if (err) {
+                            return res.status(500).json({
+                                error: 'Database error'
+                            });
+                        }
+
+                        res.status(201).json(report);
+                    }
+                );
             }
         );
-    });
-});
+    }
+);
 
 // Update report status (authority only)
 app.patch('/api/reports/:id/status', authenticateToken, (req, res) => {
     if (req.user.role !== 'authority') {
-        return res.status(403).json({ error: 'Only authorities can update report status' });
+        return res.status(403).json({
+            error: 'Only authorities can update report status'
+        });
     }
 
     const { status } = req.body;
     const { id } = req.params;
 
-    db.run('UPDATE reports SET status = ? WHERE id = ?', [status, id], function (err) {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
-        }
+    const validStatuses = ['submitted', 'in_progress', 'resolved'];
 
-        if (this.changes === 0) {
-            return res.status(404).json({ error: 'Report not found' });
-        }
+    if (!validStatuses.includes(status)) {
+        return res.status(400).json({
+            error: 'Invalid report status'
+        });
+    }
 
-        res.json({ message: 'Status updated successfully' });
-    });
+    db.run(
+        'UPDATE reports SET status = ? WHERE id = ?',
+        [status, id],
+        function (err) {
+            if (err) {
+                return res.status(500).json({
+                    error: 'Database error'
+                });
+            }
+
+            if (this.changes === 0) {
+                return res.status(404).json({
+                    error: 'Report not found'
+                });
+            }
+
+            res.json({
+                message: 'Status updated successfully'
+            });
+        }
+    );
 });
 
 // Get statistics
@@ -287,20 +410,32 @@ app.get('/api/stats', authenticateToken, (req, res) => {
     Object.entries(queries).forEach(([key, query]) => {
         db.get(query, (err, row) => {
             if (err) {
-                return res.status(500).json({ error: 'Database error' });
+                return res.status(500).json({
+                    error: 'Database error'
+                });
             }
+
             stats[key] = row.count;
             completedQueries++;
 
             if (completedQueries === totalQueries) {
-                // Calculate response time (average time from submission to resolution)
                 db.get(
-                    'SELECT AVG((julianday("now") - julianday(timestamp)) * 24) as avg_hours FROM reports WHERE status = "resolved"',
+                    `SELECT AVG(
+                        (julianday("now") - julianday(timestamp)) * 24
+                    ) as avg_hours
+                    FROM reports
+                    WHERE status = "resolved"`,
                     (err, row) => {
                         if (err) {
-                            return res.status(500).json({ error: 'Database error' });
+                            return res.status(500).json({
+                                error: 'Database error'
+                            });
                         }
-                        stats.responseTime = row.avg_hours ? `${row.avg_hours.toFixed(1)} hours` : '0 hours';
+
+                        stats.responseTime = row.avg_hours
+                            ? `${row.avg_hours.toFixed(1)} hours`
+                            : '0 hours';
+
                         res.json(stats);
                     }
                 );
@@ -312,150 +447,270 @@ app.get('/api/stats', authenticateToken, (req, res) => {
 // Get user's reports
 app.get('/api/user/reports', authenticateToken, (req, res) => {
     const query = `
-    SELECT * FROM reports 
-    WHERE reporter_id = ? 
-    ORDER BY timestamp DESC
-  `;
+        SELECT *
+        FROM reports
+        WHERE reporter_id = ?
+        ORDER BY timestamp DESC
+    `;
 
     db.all(query, [req.user.id], (err, reports) => {
         if (err) {
-            return res.status(500).json({ error: 'Database error' });
+            return res.status(500).json({
+                error: 'Database error'
+            });
         }
+
         res.json(reports);
     });
 });
 
-// Register (Citizen)
+// Register citizen
 app.post('/api/register', (req, res) => {
     const { username, password, role } = req.body;
+
     if (!username || !password) {
-        return res.status(400).json({ error: 'Username and password are required' });
-    }
-    // Check if username already exists
-    db.get('SELECT * FROM users WHERE username = ?', [username], (err, user) => {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
-        }
-        if (user) {
-            return res.status(409).json({ error: 'Username already exists' });
-        }
-        // Hash password and insert
-        bcrypt.hash(password, 10, (err, hash) => {
-            if (err) {
-                return res.status(500).json({ error: 'Error hashing password' });
-            }
-            // Only allow 'authority' if explicitly set, otherwise default to 'user'
-            const safeRole = role === 'authority' ? 'authority' : 'user';
-            db.run(
-                'INSERT INTO users (username, password, role) VALUES (?, ?, ?)',
-                [username, hash, safeRole],
-                function (err) {
-                    if (err) {
-                        return res.status(500).json({ error: 'Database error' });
-                    }
-                    // Return JWT and user info
-                    const userObj = {
-                        id: this.lastID,
-                        username,
-                        role: safeRole
-                    };
-                    const token = jwt.sign(userObj, JWT_SECRET, { expiresIn: '24h' });
-                    res.status(201).json({ token, user: userObj });
-                }
-            );
+        return res.status(400).json({
+            error: 'Username and password are required'
         });
-    });
-});
-
-// Update report solved image (authority only)
-app.patch('/api/reports/:id/image', authenticateToken, upload.single('image'), (req, res) => {
-    if (req.user.role !== 'authority') {
-        return res.status(403).json({ error: 'Only authorities can upload solved images' });
     }
 
-    const { id } = req.params;
-    const imagePath = req.file ? `/uploads/${req.file.filename}` : null;
-    if (!imagePath) {
-        return res.status(400).json({ error: 'Image file is required' });
-    }
+    db.get(
+        'SELECT * FROM users WHERE username = ?',
+        [username],
+        (err, user) => {
+            if (err) {
+                return res.status(500).json({
+                    error: 'Database error'
+                });
+            }
 
-    db.run('UPDATE reports SET image_path = ? WHERE id = ?', [imagePath, id], function (err) {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
+            if (user) {
+                return res.status(409).json({
+                    error: 'Username already exists'
+                });
+            }
+
+            bcrypt.hash(password, 10, (err, hash) => {
+                if (err) {
+                    return res.status(500).json({
+                        error: 'Error hashing password'
+                    });
+                }
+
+                // Preserve existing project role behavior
+                const safeRole = role === 'authority'
+                    ? 'authority'
+                    : 'user';
+
+                db.run(
+                    'INSERT INTO users (username, password, role) VALUES (?, ?, ?)',
+                    [username, hash, safeRole],
+                    function (err) {
+                        if (err) {
+                            return res.status(500).json({
+                                error: 'Database error'
+                            });
+                        }
+
+                        const userObj = {
+                            id: this.lastID,
+                            username,
+                            role: safeRole
+                        };
+
+                        const token = jwt.sign(
+                            userObj,
+                            JWT_SECRET,
+                            { expiresIn: '24h' }
+                        );
+
+                        res.status(201).json({
+                            token,
+                            user: userObj
+                        });
+                    }
+                );
+            });
         }
-        if (this.changes === 0) {
-            return res.status(404).json({ error: 'Report not found' });
-        }
-        res.json({ message: 'Solved image uploaded successfully', image_path: imagePath });
-    });
+    );
 });
+
+// Upload resolution image (authority only)
+// IMPORTANT: Does not overwrite the citizen complaint image.
+app.patch(
+    '/api/reports/:id/image',
+    authenticateToken,
+    upload.single('image'),
+    (req, res) => {
+        if (req.user.role !== 'authority') {
+            return res.status(403).json({
+                error: 'Only authorities can upload solved images'
+            });
+        }
+
+        const { id } = req.params;
+
+        const imagePath = req.file
+            ? `/uploads/${req.file.filename}`
+            : null;
+
+        if (!imagePath) {
+            return res.status(400).json({
+                error: 'Image file is required'
+            });
+        }
+
+        db.run(
+            'UPDATE reports SET resolved_image_path = ? WHERE id = ?',
+            [imagePath, id],
+            function (err) {
+                if (err) {
+                    console.error('Resolution image error:', err);
+
+                    return res.status(500).json({
+                        error: 'Database error'
+                    });
+                }
+
+                if (this.changes === 0) {
+                    return res.status(404).json({
+                        error: 'Report not found'
+                    });
+                }
+
+                res.json({
+                    message: 'Solved image uploaded successfully',
+                    resolved_image_path: imagePath
+                });
+            }
+        );
+    }
+);
 
 // Register Authority
 app.post('/api/register-authority', (req, res) => {
     const { username, password } = req.body;
+
     if (!username || !password) {
-        return res.status(400).json({ error: 'Username and password are required' });
-    }
-    db.get('SELECT * FROM authorities WHERE username = ?', [username], (err, user) => {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
-        }
-        if (user) {
-            return res.status(409).json({ error: 'Username already exists' });
-        }
-        bcrypt.hash(password, 10, (err, hash) => {
-            if (err) {
-                return res.status(500).json({ error: 'Error hashing password' });
-            }
-            db.run(
-                'INSERT INTO authorities (username, password) VALUES (?, ?)',
-                [username, hash],
-                function (err) {
-                    if (err) {
-                        return res.status(500).json({ error: 'Database error' });
-                    }
-                    const authorityObj = {
-                        id: this.lastID,
-                        username,
-                        role: 'authority'
-                    };
-                    const token = jwt.sign(authorityObj, JWT_SECRET, { expiresIn: '24h' });
-                    res.status(201).json({ token, user: authorityObj });
-                }
-            );
+        return res.status(400).json({
+            error: 'Username and password are required'
         });
-    });
+    }
+
+    db.get(
+        'SELECT * FROM authorities WHERE username = ?',
+        [username],
+        (err, user) => {
+            if (err) {
+                return res.status(500).json({
+                    error: 'Database error'
+                });
+            }
+
+            if (user) {
+                return res.status(409).json({
+                    error: 'Username already exists'
+                });
+            }
+
+            bcrypt.hash(password, 10, (err, hash) => {
+                if (err) {
+                    return res.status(500).json({
+                        error: 'Error hashing password'
+                    });
+                }
+
+                db.run(
+                    'INSERT INTO authorities (username, password) VALUES (?, ?)',
+                    [username, hash],
+                    function (err) {
+                        if (err) {
+                            return res.status(500).json({
+                                error: 'Database error'
+                            });
+                        }
+
+                        const authorityObj = {
+                            id: this.lastID,
+                            username,
+                            role: 'authority'
+                        };
+
+                        const token = jwt.sign(
+                            authorityObj,
+                            JWT_SECRET,
+                            { expiresIn: '24h' }
+                        );
+
+                        res.status(201).json({
+                            token,
+                            user: authorityObj
+                        });
+                    }
+                );
+            });
+        }
+    );
 });
 
 // Login Authority
 app.post('/api/login-authority', (req, res) => {
     const { username, password } = req.body;
-    db.get('SELECT * FROM authorities WHERE username = ?', [username], (err, user) => {
-        if (err) {
-            return res.status(500).json({ error: 'Database error' });
-        }
-        if (!user) {
-            return res.status(401).json({ error: 'Invalid credentials' });
-        }
-        bcrypt.compare(password, user.password, (err, isMatch) => {
+
+    db.get(
+        'SELECT * FROM authorities WHERE username = ?',
+        [username],
+        (err, user) => {
             if (err) {
-                return res.status(500).json({ error: 'Authentication error' });
+                return res.status(500).json({
+                    error: 'Database error'
+                });
             }
-            if (!isMatch) {
-                return res.status(401).json({ error: 'Invalid credentials' });
+
+            if (!user) {
+                return res.status(401).json({
+                    error: 'Invalid credentials'
+                });
             }
-            const authorityObj = {
-                id: user.id,
-                username: user.username,
-                role: 'authority'
-            };
-            const token = jwt.sign(authorityObj, JWT_SECRET, { expiresIn: '24h' });
-            res.json({ token, user: authorityObj });
-        });
-    });
+
+            bcrypt.compare(password, user.password, (err, isMatch) => {
+                if (err) {
+                    return res.status(500).json({
+                        error: 'Authentication error'
+                    });
+                }
+
+                if (!isMatch) {
+                    return res.status(401).json({
+                        error: 'Invalid credentials'
+                    });
+                }
+
+                const authorityObj = {
+                    id: user.id,
+                    username: user.username,
+                    role: 'authority'
+                };
+
+                const token = jwt.sign(
+                    authorityObj,
+                    JWT_SECRET,
+                    { expiresIn: '24h' }
+                );
+
+                res.json({
+                    token,
+                    user: authorityObj
+                });
+            });
+        }
+    );
 });
 
+// Start server
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
-    console.log(`Database initialized at: ${join(__dirname, 'civic_reports.db')}`);
-}); 
+    console.log(
+        `Database initialized at: ${join(__dirname, 'civic_reports.db')}`
+    );
+});
